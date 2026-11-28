@@ -169,6 +169,7 @@ app.get('/api/products', (req, res) => {
 // double-submit protection: a repeated order (same Idempotency-Key, or same user + product + quantity
 // within a short window) reuses the first order instead of charging again
 const ORDER_DEDUPE_MS = 10 * 1000;
+const MAX_ORDER_QUANTITY = 100;
 const recentOrders = new Map(); // dedupe key -> Promise<order>
 
 async function placeOrder(user, product, quantity) {
@@ -178,8 +179,8 @@ async function placeOrder(user, product, quantity) {
     id: orders.length + 1,
     userId: user.id,
     productId: product.id,
-    quantity: quantity || 1,
-    total: product.price * (quantity || 1),
+    quantity,
+    total: product.price * quantity,
     createdAt: new Date().toISOString(),
   };
   orders.push(order);
@@ -187,13 +188,17 @@ async function placeOrder(user, product, quantity) {
 }
 
 app.post('/api/orders', auth, asyncHandler(async (req, res) => {
-  const { productId, quantity } = req.body;
+  const { productId } = req.body;
+  const quantity = req.body.quantity === undefined ? 1 : req.body.quantity;
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_ORDER_QUANTITY) {
+    return res.status(400).json({ error: `Quantity must be a whole number from 1 to ${MAX_ORDER_QUANTITY}` });
+  }
   const product = products.find((p) => p.id === productId);
   if (!product) return res.status(404).json({ error: 'Product not found' });
   const idemKey = req.get('Idempotency-Key');
   const dedupeKey = idemKey
     ? `${req.user.id}:key:${idemKey}`
-    : `${req.user.id}:order:${productId}:${JSON.stringify(quantity || 1)}`;
+    : `${req.user.id}:order:${productId}:${quantity}`;
   let pending = recentOrders.get(dedupeKey);
   if (!pending) {
     // register before awaiting so a concurrent duplicate sees it
