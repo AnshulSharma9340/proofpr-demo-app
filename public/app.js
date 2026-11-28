@@ -40,8 +40,19 @@ async function loadProducts() {
     .join('');
   document.querySelectorAll('.buy').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api('/api/orders', { method: 'POST', body: JSON.stringify({ productId: btn.dataset.product, quantity: 1 }) });
-      await loadOrders();
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const idemKey = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
+      try {
+        await api('/api/orders', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': idemKey },
+          body: JSON.stringify({ productId: btn.dataset.product, quantity: 1 }),
+        });
+        await loadOrders();
+      } finally {
+        btn.disabled = false;
+      }
     });
   });
 }

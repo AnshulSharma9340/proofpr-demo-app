@@ -166,22 +166,45 @@ app.get('/api/products', (req, res) => {
   res.json(products);
 });
 
-app.post('/api/orders', auth, asyncHandler(async (req, res) => {
-  const { productId, quantity } = req.body;
-  const product = products.find((p) => p.id === productId);
-  if (!product) return res.status(404).json({ error: 'Product not found' });
+// double-submit protection: a repeated order (same Idempotency-Key, or same user + product + quantity
+// within a short window) reuses the first order instead of charging again
+const ORDER_DEDUPE_MS = 10 * 1000;
+const recentOrders = new Map(); // dedupe key -> Promise<order>
+
+async function placeOrder(user, product, quantity) {
   // talk to the payment provider
   await new Promise((resolve) => setTimeout(resolve, 300));
   const order = {
     id: orders.length + 1,
-    userId: req.user.id,
-    productId,
+    userId: user.id,
+    productId: product.id,
     quantity: quantity || 1,
     total: product.price * (quantity || 1),
     createdAt: new Date().toISOString(),
   };
   orders.push(order);
-  res.json(order);
+  return order;
+}
+
+app.post('/api/orders', auth, asyncHandler(async (req, res) => {
+  const { productId, quantity } = req.body;
+  const product = products.find((p) => p.id === productId);
+  if (!product) return res.status(404).json({ error: 'Product not found' });
+  const idemKey = req.get('Idempotency-Key');
+  const dedupeKey = idemKey
+    ? `${req.user.id}:key:${idemKey}`
+    : `${req.user.id}:order:${productId}:${JSON.stringify(quantity || 1)}`;
+  let pending = recentOrders.get(dedupeKey);
+  if (!pending) {
+    // register before awaiting so a concurrent duplicate sees it
+    pending = placeOrder(req.user, product, quantity);
+    recentOrders.set(dedupeKey, pending);
+    pending.then(
+      () => setTimeout(() => recentOrders.delete(dedupeKey), ORDER_DEDUPE_MS).unref(),
+      () => recentOrders.delete(dedupeKey)
+    );
+  }
+  res.json(await pending);
 }));
 
 app.get('/api/orders', auth, (req, res) => {
