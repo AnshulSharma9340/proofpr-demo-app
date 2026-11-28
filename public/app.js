@@ -1,7 +1,5 @@
 // QuickNotes frontend
 
-const ADMIN_API_KEY = 'demo_admin_key_7f3a9c2e1b5d4086';
-
 let token = localStorage.getItem('token');
 
 async function api(path, options = {}) {
@@ -90,7 +88,7 @@ $('save-profile').addEventListener('click', async () => {
 });
 
 $('load-users').addEventListener('click', async () => {
-  const users = await api('/api/admin/users', { headers: { 'x-admin-key': ADMIN_API_KEY } });
+  const users = await api('/api/admin/users');
   $('admin-users').innerHTML = users.map((u) => `<li>${u.name} (${u.email})</li>`).join('');
 });
 

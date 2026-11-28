@@ -11,12 +11,12 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const PORT = process.env.PORT || 3000;
 
-// admin key so the admin panel can load users
-const ADMIN_API_KEY = 'demo_admin_key_7f3a9c2e1b5d4086';
+// optional server-to-server admin key; never hardcode it or ship it to the browser
+const ADMIN_API_KEY = process.env.ADMIN_API_KEY || '';
 
 // simple in-memory "database"
 const users = [
-  { id: 1, email: 'alice@example.com', password: 'alice123', name: 'Alice', bio: 'Loves hiking' },
+  { id: 1, email: 'alice@example.com', password: 'alice123', name: 'Alice', bio: 'Loves hiking', role: 'admin' },
   { id: 2, email: 'bob@example.com', password: 'bob123', name: 'Bob', bio: 'Coffee person' },
 ];
 
@@ -121,8 +121,15 @@ app.post('/api/profile', auth, async (req, res) => {
 });
 
 app.get('/api/admin/users', (req, res) => {
-  if (req.headers['x-admin-key'] !== ADMIN_API_KEY) return res.status(403).json({ error: 'Forbidden' });
-  res.json(users);
+  const key = req.headers['x-admin-key'];
+  const validKey = ADMIN_API_KEY && typeof key === 'string' && key === ADMIN_API_KEY;
+  if (!validKey) {
+    const token = (req.headers.authorization || '').replace('Bearer ', '');
+    const user = users.find((u) => u.id === sessions[token]);
+    if (!user) return res.status(401).json({ error: 'Not logged in' });
+    if (user.role !== 'admin') return res.status(403).json({ error: 'Forbidden' });
+  }
+  res.json(users.map(({ password, ...u }) => u));
 });
 
 app.listen(PORT, () => {
