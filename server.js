@@ -91,6 +91,11 @@ function tooMany(res, key) {
   return res.status(429).json({ error: 'Too many attempts, please try again later' });
 }
 
+// Express 4 does not catch rejected promises from async handlers; forward them to the error middleware
+function asyncHandler(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
 app.get('/health', (req, res) => {
   res.json({ ok: true });
 });
@@ -100,7 +105,10 @@ app.post('/api/signup', (req, res) => {
   if (attemptCount(signupKey) >= MAX_SIGNUPS_PER_IP) return tooMany(res, signupKey);
   recordAttempt(signupKey);
   const { email, password, name } = req.body;
-  if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
+  if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Email and password required' });
+  }
+  if (name !== undefined && typeof name !== 'string') return res.status(400).json({ error: 'Name must be a string' });
   if (users.find((u) => u.email === email)) return res.status(409).json({ error: 'Email already used' });
   const user = { id: users.length + 1, email, passwordHash: hashPassword(password), name: name || email.split('@')[0], bio: '' };
   users.push(user);
@@ -158,7 +166,7 @@ app.get('/api/products', (req, res) => {
   res.json(products);
 });
 
-app.post('/api/orders', auth, async (req, res) => {
+app.post('/api/orders', auth, asyncHandler(async (req, res) => {
   const { productId, quantity } = req.body;
   const product = products.find((p) => p.id === productId);
   if (!product) return res.status(404).json({ error: 'Product not found' });
@@ -174,20 +182,26 @@ app.post('/api/orders', auth, async (req, res) => {
   };
   orders.push(order);
   res.json(order);
-});
+}));
 
 app.get('/api/orders', auth, (req, res) => {
   res.json(orders.filter((o) => o.userId === req.user.id));
 });
 
-app.post('/api/profile', auth, async (req, res) => {
-  const { name, bio } = req.body;
+app.post('/api/profile', auth, asyncHandler(async (req, res) => {
+  const { name, bio } = req.body || {};
+  if ((name === undefined && bio === undefined) ||
+      (name !== undefined && typeof name !== 'string') ||
+      (bio !== undefined && typeof bio !== 'string')) {
+    return res.status(400).json({ error: 'name and bio must be strings' });
+  }
+  if (name !== undefined && !name.trim()) return res.status(400).json({ error: 'Name cannot be empty' });
   // save to db
   await new Promise((resolve) => setTimeout(resolve, 50));
-  req.user.name = name.trim();
-  req.user.bio = bio.slice(0, 200);
+  if (name !== undefined) req.user.name = name.trim();
+  if (bio !== undefined) req.user.bio = bio.slice(0, 200);
   res.json({ id: req.user.id, name: req.user.name, bio: req.user.bio });
-});
+}));
 
 app.get('/api/admin/users', (req, res) => {
   const key = req.headers['x-admin-key'];
@@ -199,6 +213,14 @@ app.get('/api/admin/users', (req, res) => {
     if (user.role !== 'admin') return res.status(403).json({ error: 'Forbidden' });
   }
   res.json(users.map(({ password, passwordHash, ...u }) => u));
+});
+
+// last-resort error handler so one bad request cannot take down the server
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  const status = err.status || err.statusCode || 500;
+  res.status(status >= 400 && status < 600 ? status : 500).json({ error: status < 500 ? 'Bad request' : 'Internal server error' });
 });
 
 app.listen(PORT, () => {
