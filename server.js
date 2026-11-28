@@ -68,7 +68,7 @@ app.get('/api/notes', auth, (req, res) => {
 });
 
 app.get('/api/notes/:id', auth, (req, res) => {
-  const note = notes.find((n) => n.id === Number(req.params.id));
+  const note = notes.find((n) => n.id === Number(req.params.id) && n.userId === req.user.id);
   if (!note) return res.status(404).json({ error: 'Note not found' });
   res.json(note);
 });
