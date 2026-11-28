@@ -4,6 +4,7 @@
 
 const express = require('express');
 const path = require('path');
+const crypto = require('crypto');
 
 const app = express();
 app.use(express.json());
@@ -14,10 +15,27 @@ const PORT = process.env.PORT || 3000;
 // optional server-to-server admin key; never hardcode it or ship it to the browser
 const ADMIN_API_KEY = process.env.ADMIN_API_KEY || '';
 
+// password hashing (scrypt with a random per-user salt); plaintext passwords are never stored
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  const [salt, hash] = String(stored || '').split(':');
+  if (!salt || !hash) return false;
+  const expected = Buffer.from(hash, 'hex');
+  const actual = crypto.scryptSync(String(password), salt, expected.length);
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
+
 // simple in-memory "database"
 const users = [
-  { id: 1, email: 'alice@example.com', password: 'alice123', name: 'Alice', bio: 'Loves hiking', role: 'admin' },
-  { id: 2, email: 'bob@example.com', password: 'bob123', name: 'Bob', bio: 'Coffee person' },
+  { id: 1, email: 'alice@example.com', passwordHash: hashPassword('alice123'), name: 'Alice', bio: 'Loves hiking', role: 'admin' },
+  { id: 2, email: 'bob@example.com', passwordHash: hashPassword('bob123'), name: 'Bob', bio: 'Coffee person' },
 ];
 
 const notes = [
@@ -84,7 +102,7 @@ app.post('/api/signup', (req, res) => {
   const { email, password, name } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
   if (users.find((u) => u.email === email)) return res.status(409).json({ error: 'Email already used' });
-  const user = { id: users.length + 1, email, password, name: name || email.split('@')[0], bio: '' };
+  const user = { id: users.length + 1, email, passwordHash: hashPassword(password), name: name || email.split('@')[0], bio: '' };
   users.push(user);
   res.json({ id: user.id, email: user.email, name: user.name });
 });
@@ -95,7 +113,10 @@ app.post('/api/login', (req, res) => {
   const accountKey = `login-acct:${req.ip}:${String(email || '').toLowerCase()}`;
   if (attemptCount(ipKey) >= MAX_FAILED_LOGINS_PER_IP) return tooMany(res, ipKey);
   if (attemptCount(accountKey) >= MAX_FAILED_LOGINS_PER_ACCOUNT) return tooMany(res, accountKey);
-  const user = users.find((u) => u.email === email && u.password === password);
+  const found = users.find((u) => u.email === email);
+  // always run a hash comparison so response time does not reveal whether the email exists
+  const passwordOk = verifyPassword(password || '', found ? found.passwordHash : DUMMY_HASH);
+  const user = found && passwordOk ? found : null;
   if (!user) {
     recordAttempt(ipKey);
     recordAttempt(accountKey);
@@ -177,7 +198,7 @@ app.get('/api/admin/users', (req, res) => {
     if (!user) return res.status(401).json({ error: 'Not logged in' });
     if (user.role !== 'admin') return res.status(403).json({ error: 'Forbidden' });
   }
-  res.json(users.map(({ password, ...u }) => u));
+  res.json(users.map(({ password, passwordHash, ...u }) => u));
 });
 
 app.listen(PORT, () => {
