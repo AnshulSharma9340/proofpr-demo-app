@@ -96,6 +96,20 @@ function asyncHandler(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
 
+// list paging: ?limit=N&page=P (page starts at 1), newest first; total count goes in X-Total-Count
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
+
+function paginate(req, res, items) {
+  const rawLimit = parseInt(req.query.limit, 10);
+  const rawPage = parseInt(req.query.page, 10);
+  const limit = Number.isInteger(rawLimit) ? Math.min(Math.max(rawLimit, 1), MAX_PAGE_SIZE) : DEFAULT_PAGE_SIZE;
+  const page = Number.isInteger(rawPage) ? Math.max(rawPage, 1) : 1;
+  const sorted = items.slice().sort((a, b) => b.id - a.id);
+  res.set('X-Total-Count', String(sorted.length));
+  return sorted.slice((page - 1) * limit, page * limit);
+}
+
 app.get('/health', (req, res) => {
   res.json({ ok: true });
 });
@@ -141,7 +155,7 @@ app.get('/api/me', auth, (req, res) => {
 });
 
 app.get('/api/notes', auth, (req, res) => {
-  res.json(notes.filter((n) => n.userId === req.user.id));
+  res.json(paginate(req, res, notes.filter((n) => n.userId === req.user.id)));
 });
 
 app.get('/api/notes/:id', auth, (req, res) => {
@@ -213,7 +227,7 @@ app.post('/api/orders', auth, asyncHandler(async (req, res) => {
 }));
 
 app.get('/api/orders', auth, (req, res) => {
-  res.json(orders.filter((o) => o.userId === req.user.id));
+  res.json(paginate(req, res, orders.filter((o) => o.userId === req.user.id)));
 });
 
 app.post('/api/profile', auth, asyncHandler(async (req, res) => {

@@ -3,6 +3,10 @@
 let token = localStorage.getItem('token');
 
 async function api(path, options = {}) {
+  return (await apiWithHeaders(path, options)).data;
+}
+
+async function apiWithHeaders(path, options = {}) {
   const res = await fetch(path, {
     ...options,
     headers: {
@@ -13,7 +17,19 @@ async function api(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Request failed');
-  return data;
+  return { data, headers: res.headers };
+}
+
+const PAGE_SIZE = 50;
+
+// fetch one page of a list; returns the items and whether more pages remain
+async function apiPage(path, page) {
+  const { data, headers } = await apiWithHeaders(`${path}?limit=${PAGE_SIZE}&page=${page}`);
+  const total = Number(headers.get('X-Total-Count'));
+  const more = Number.isFinite(total) && headers.get('X-Total-Count') !== null
+    ? page * PAGE_SIZE < total
+    : data.length === PAGE_SIZE;
+  return { items: data, more };
 }
 
 const $ = (id) => document.getElementById(id);
@@ -28,9 +44,15 @@ async function showApp() {
   await Promise.all([loadNotes(), loadProducts(), loadOrders()]);
 }
 
-async function loadNotes() {
-  const notes = await api('/api/notes');
-  $('notes').innerHTML = notes.map((n) => `<li><strong>${n.title}</strong>: ${n.body}</li>`).join('');
+let notesPage = 1;
+
+async function loadNotes(append = false) {
+  notesPage = append ? notesPage + 1 : 1;
+  const { items, more } = await apiPage('/api/notes', notesPage);
+  const html = items.map((n) => `<li><strong>${n.title}</strong>: ${n.body}</li>`).join('');
+  if (append) $('notes').insertAdjacentHTML('beforeend', html);
+  else $('notes').innerHTML = html;
+  $('notes-more').classList.toggle('hidden', !more);
 }
 
 async function loadProducts() {
@@ -57,10 +79,19 @@ async function loadProducts() {
   });
 }
 
-async function loadOrders() {
-  const orders = await api('/api/orders');
-  $('orders').innerHTML = orders.map((o) => `<li>#${o.id} ${o.productId} — ₹${o.total}</li>`).join('');
+let ordersPage = 1;
+
+async function loadOrders(append = false) {
+  ordersPage = append ? ordersPage + 1 : 1;
+  const { items, more } = await apiPage('/api/orders', ordersPage);
+  const html = items.map((o) => `<li>#${o.id} ${o.productId} — ₹${o.total}</li>`).join('');
+  if (append) $('orders').insertAdjacentHTML('beforeend', html);
+  else $('orders').innerHTML = html;
+  $('orders-more').classList.toggle('hidden', !more);
 }
+
+$('notes-more').addEventListener('click', () => loadNotes(true));
+$('orders-more').addEventListener('click', () => loadOrders(true));
 
 $('login-btn').addEventListener('click', async () => {
   try {
