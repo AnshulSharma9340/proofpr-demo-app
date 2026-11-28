@@ -37,11 +37,50 @@ function auth(req, res, next) {
   next();
 }
 
+// simple in-memory rate limiting (use a shared store like Redis if running more than one server)
+const RATE_WINDOW_MS = 15 * 60 * 1000;
+const attempts = new Map(); // key -> { count, resetAt }
+
+function attemptCount(key) {
+  const entry = attempts.get(key);
+  if (!entry || entry.resetAt <= Date.now()) return 0;
+  return entry.count;
+}
+
+function recordAttempt(key) {
+  const now = Date.now();
+  const entry = attempts.get(key);
+  if (!entry || entry.resetAt <= now) attempts.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
+  else entry.count += 1;
+}
+
+function retryAfterSeconds(key) {
+  const entry = attempts.get(key);
+  return entry ? Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000)) : 1;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of attempts) if (entry.resetAt <= now) attempts.delete(key);
+}, 60 * 1000).unref();
+
+const MAX_FAILED_LOGINS_PER_ACCOUNT = 10; // per IP + account
+const MAX_FAILED_LOGINS_PER_IP = 50;
+const MAX_SIGNUPS_PER_IP = 20;
+
+function tooMany(res, key) {
+  res.set('Retry-After', String(retryAfterSeconds(key)));
+  return res.status(429).json({ error: 'Too many attempts, please try again later' });
+}
+
 app.get('/health', (req, res) => {
   res.json({ ok: true });
 });
 
 app.post('/api/signup', (req, res) => {
+  const signupKey = `signup:${req.ip}`;
+  if (attemptCount(signupKey) >= MAX_SIGNUPS_PER_IP) return tooMany(res, signupKey);
+  recordAttempt(signupKey);
   const { email, password, name } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
   if (users.find((u) => u.email === email)) return res.status(409).json({ error: 'Email already used' });
@@ -52,8 +91,17 @@ app.post('/api/signup', (req, res) => {
 
 app.post('/api/login', (req, res) => {
   const { email, password } = req.body;
+  const ipKey = `login-ip:${req.ip}`;
+  const accountKey = `login-acct:${req.ip}:${String(email || '').toLowerCase()}`;
+  if (attemptCount(ipKey) >= MAX_FAILED_LOGINS_PER_IP) return tooMany(res, ipKey);
+  if (attemptCount(accountKey) >= MAX_FAILED_LOGINS_PER_ACCOUNT) return tooMany(res, accountKey);
   const user = users.find((u) => u.email === email && u.password === password);
-  if (!user) return res.status(401).json({ error: 'Invalid email or password' });
+  if (!user) {
+    recordAttempt(ipKey);
+    recordAttempt(accountKey);
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+  attempts.delete(accountKey);
   const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
   sessions[token] = user.id;
   res.json({ token, user: { id: user.id, name: user.name, email: user.email } });
